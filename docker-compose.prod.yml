@@ -1,0 +1,112 @@
+version: '3.8'
+
+services:
+  # Redis服务（用于分布式存储）
+  redis:
+    image: redis:7-alpine
+    container_name: gcli2api-redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    networks:
+      - gcli2api_net
+    command: redis-server --appendonly yes --maxmemory 256mb --maxmemory-policy allkeys-lru
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # 主应用服务
+  gcli2api:
+    build:
+      context: .
+      dockerfile: Dockerfile.prod
+    image: gcli2api:latest
+    container_name: gcli2api
+    restart: unless-stopped
+    ports:
+      - "7861:7861"
+    environment:
+      # 基础配置
+      - HOST=0.0.0.0
+      - PORT=7861
+
+      # 密码配置（请修改为强密码）
+      - API_PASSWORD=${API_PASSWORD:-your_secure_api_password}
+      - PANEL_PASSWORD=${PANEL_PASSWORD:-your_secure_panel_password}
+
+      # Redis配置
+      - REDIS_URI=redis://redis:6379
+      - REDIS_DATABASE=0
+
+      # 日志配置
+      - LOG_LEVEL=INFO
+      - LOG_FILE=/app/logs/gcli2api.log
+
+      # 性能配置
+      - CALLS_PER_ROTATION=10
+      - RETRY_429_ENABLED=true
+      - RETRY_429_MAX_RETRIES=5
+      - RETRY_429_INTERVAL=2.0
+      - ANTI_TRUNCATION_MAX_ATTEMPTS=3
+
+      # 凭证管理配置
+      - AUTO_BAN=true  # ✅ 启用600/601错误自动禁用功能
+      - AUTO_BAN_ERROR_CODES=401,403,600,601  # 自动禁用的错误码
+      - AUTO_LOAD_ENV_CREDS=false
+      - COMPATIBILITY_MODE=false
+
+      # 代理配置（可选）
+      # - PROXY=socks5://user:pass@proxy-host:port
+
+    volumes:
+      # 凭证存储（主存储，永久保存）- 挂载到容器内的正确路径
+      - ./creds:/www/wwwroot/gcli2api/creds
+      # 日志存储
+      - ./data/logs:/app/logs
+      # 配置文件
+      - ./data/config:/app/config
+      # 代理配置
+      - ./data/proxy:/app/proxy
+
+    networks:
+      - gcli2api_net
+
+    depends_on:
+      redis:
+        condition: service_healthy
+
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:7861/v1/models", "-H", "Authorization: Bearer ${API_PASSWORD:-your_secure_api_password}"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+
+  # Nginx反向代理（已禁用，使用宝塔面板的nginx）
+  # nginx:
+  #   image: nginx:alpine
+  #   container_name: gcli2api-nginx
+  #   restart: unless-stopped
+  #   ports:
+  #     - "80:80"
+  #     - "443:443"
+  #   volumes:
+  #     - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+  #     - ./nginx/ssl:/etc/nginx/ssl:ro
+  #     - ./nginx/conf.d:/etc/nginx/conf.d:ro
+  #   networks:
+  #     - gcli2api_net
+  #   depends_on:
+  #     - gcli2api
+
+networks:
+  gcli2api_net:
+    driver: bridge
+
+volumes:
+  redis_data:
+    driver: local
